@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm';
 import ModelSelector, { ChatRole, CostTier } from './ModelSelector';
 import CeoModeSelector from './CeoModeSelector';
 import { sanitizeCitations } from '../lib/citations';
+import { SAFE_MARKDOWN_COMPONENTS } from '../lib/safeMarkdown';
 
 type ChatRequestBody = {
   message: string;
@@ -290,7 +291,7 @@ export default function ChatView({ config, onConfigChange }: { config: any; onCo
             {m.role === 'skill' && <div className="chat-agent-label">skill: {m.skillName}</div>}
             <div className="chat-text">
               {m.role === 'agent'
-                ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{sanitizeCitations(m.text)}</ReactMarkdown>
+                ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>{sanitizeCitations(m.text)}</ReactMarkdown>
                 : m.role === 'skill'
                   ? <pre className="chat-skill-output">{JSON.stringify(m.skillOutput, null, 2)}</pre>
                   : m.text}

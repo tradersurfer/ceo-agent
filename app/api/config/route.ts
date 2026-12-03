@@ -1,4 +1,7 @@
 import { NextResponse } from 'next/server';
+const { readJsonBody } = require('../../../lib/requestLimits');
+// Config, agent definitions and dispatch tasks are small; 64 KiB is ample.
+const SMALL_JSON_LIMIT_BYTES = 64 * 1024;
 const { loadConfig, saveConfig, maskKey, setProviderKey, resetRuntimeCache, getRuntime, ensureModelsResolved } = require('../../../lib/ceoAgentServer');
 const { PROVIDERS, PROVIDER_IDS, ACTIVE_PROVIDER_IDS } = require('../../../lib/providers');
 const { ALL_DEPARTMENTS, buildConnections, buildCatalog, buildFreeRoster, sanitizeDepartmentModelDefaults } = require('../../../lib/connectionsConfig');
@@ -65,12 +68,12 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  let body: Record<string, unknown>;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  // Bounded read (#139): never buffer an arbitrarily large body.
+  const parsed = await readJsonBody(request, SMALL_JSON_LIMIT_BYTES);
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: parsed.status });
   }
+  const body: Record<string, unknown> = parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body) ? parsed.body : {};
 
   const existing = loadConfig() || {};
   const activeDepartments = Array.isArray(body.activeDepartments)

@@ -13,6 +13,39 @@
 const { verifyStripeSignature } = require('../../../../lib/stripeWebhookVerify');
 
 /**
+ * Bounded record of recently processed Stripe event ids (#147). Stripe
+ * delivers at-least-once and retries on any non-2xx or timeout, so the same
+ * event can arrive more than once; a repeat is acknowledged without being
+ * classified again. In-process only: across restarts or multiple instances a
+ * repeat can still get through, so downstream actions must stay idempotent.
+ */
+class RecentEventIds {
+  constructor({ max = 10_000, ttlMs = 72 * 60 * 60 * 1000, clock = () => Date.now() } = {}) {
+    this.max = max;
+    this.ttlMs = ttlMs;
+    this.clock = clock;
+    this.seen = new Map();
+  }
+
+  /** Records the id; returns true if it was already seen (and not expired). */
+  checkAndRecord(id) {
+    const now = this.clock();
+    const at = this.seen.get(id);
+    if (at !== undefined && now - at <= this.ttlMs) return true;
+    this.seen.delete(id);
+    this.seen.set(id, now);
+    while (this.seen.size > this.max) this.seen.delete(this.seen.keys().next().value);
+    return false;
+  }
+
+  forget(id) {
+    this.seen.delete(id);
+  }
+}
+
+const defaultRecentEvents = new RecentEventIds();
+
+/**
  * @param {object} input
  * @param {string|Buffer} input.rawBody Exact raw request body bytes/string.
  * @param {string|null} input.signatureHeader The Stripe-Signature header value.
@@ -21,7 +54,7 @@ const { verifyStripeSignature } = require('../../../../lib/stripeWebhookVerify')
  * @param {string} [input.agentId] Agent id skill authorization is checked against. Defaults to 'hermes' (the real agent-registry.json owner of payment_webhook_event_classify).
  * @returns {Promise<{httpStatus: number, body: object}>} A response-shaped result the route wrapper returns as-is -- never includes the secret, the raw signature header, or the computed HMAC in either branch.
  */
-async function handleStripeWebhook({ rawBody, signatureHeader, secret, skillExecutor, agentId = 'hermes' }) {
+async function handleStripeWebhook({ rawBody, signatureHeader, secret, skillExecutor, agentId = 'hermes', recentEvents = defaultRecentEvents }) {
   if (!secret) {
     // Distinct from an invalid signature: this install hasn't configured
     // Stripe webhooks at all. Still fails closed -- no event is ever
@@ -54,11 +87,24 @@ async function handleStripeWebhook({ rawBody, signatureHeader, secret, skillExec
     return { httpStatus: 200, body: { received: true, classified: false } };
   }
 
-  const result = await skillExecutor.run('payment_webhook_event_classify', { webhookEvent: event, provider: 'stripe' }, undefined, { agentId });
+  // Dedupe by event id (#147) only where classification actually runs.
+  const eventId = event && typeof event.id === 'string' ? event.id : null;
+  if (eventId && recentEvents && recentEvents.checkAndRecord(eventId)) {
+    return { httpStatus: 200, body: { received: true, duplicate: true } };
+  }
+
+  let result;
+  try {
+    result = await skillExecutor.run('payment_webhook_event_classify', { webhookEvent: event, provider: 'stripe' }, undefined, { agentId });
+  } catch (err) {
+    // Unexpected failure: forget the id so Stripe's retry is processed.
+    if (eventId && recentEvents) recentEvents.forget(eventId);
+    throw err;
+  }
   if (result.status !== 'ok') {
     return { httpStatus: 200, body: { received: true, classified: false, classificationError: result.error || result.reason || 'unknown' } };
   }
   return { httpStatus: 200, body: { received: true, classified: true, transactionStatus: result.output.transactionStatus, actions: result.output.actions } };
 }
 
-module.exports = { handleStripeWebhook };
+module.exports = { handleStripeWebhook, RecentEventIds };

@@ -8,6 +8,8 @@ const { resolveRoleForAgent } = require('../../../ceo-core/resolveDepartmentRole
 const { resolveClientForModel } = require('../../../ceo-core/resolveClientForModel');
 const { CHAT_ROLES, COST_TIERS } = require('../../../lib/providers');
 const { dispatchSkillMessage } = require('../../../ceo-core/skillDispatch');
+const { readJsonBody, checkChatLimits } = require('../../../lib/requestLimits');
+const { clientAcceptsImageParts } = require('../../../lib/chatCapabilities');
 
 // An image the model can actually look at. Providers disagree on the shape:
 // OpenAI-style endpoints take {type:'image_url', image_url:{url}}, Anthropic
@@ -127,22 +129,33 @@ export async function POST(request: Request) {
     }, { status: 429 });
   }
 
+  // Bounded read (#139): an unbounded request.json() let one request buffer
+  // arbitrary memory and forward an arbitrarily large prompt to a paid model.
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: parsed.status });
+  }
+  const body: { message?: unknown; attachmentIds?: unknown; role?: unknown; tier?: unknown; history?: unknown } =
+    parsed.body && typeof parsed.body === 'object' ? parsed.body : {};
+
+  const rawMessage = (typeof body.message === 'string' ? body.message : '').trim();
+  if (!rawMessage) {
+    return NextResponse.json({ error: 'message is required' }, { status: 400 });
+  }
+
+  const limits = checkChatLimits({
+    message: rawMessage,
+    history: body.history,
+    attachmentIds: Array.isArray(body.attachmentIds) ? body.attachmentIds : [],
+  });
+  if (!limits.ok) {
+    return NextResponse.json({ error: limits.error }, { status: limits.status });
+  }
+
   const { runtime, config } = getRuntime();
   if (!runtime) {
     const reason = 'Run setup first (npm run setup) before using the web dashboard.';
     return NextResponse.json({ status: 'not_configured', reason, userMessage: friendlyMessageFor('not_configured', reason) });
-  }
-
-  let body: { message?: string; attachmentIds?: unknown; role?: unknown; tier?: unknown; history?: unknown };
-    try {
-      body = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-
-  const rawMessage = (body.message || '').trim();
-  if (!rawMessage) {
-    return NextResponse.json({ error: 'message is required' }, { status: 400 });
   }
 
   // Explicit skill dispatch (/name or @name against a registered skill) —
@@ -258,11 +271,11 @@ export async function POST(request: Request) {
       // Authorization header when it has no key.
       opencode: openCodeZenClient,
     });
-    // Image support is decided by the RESOLVED CLIENT, not guessed from the
-    // provider name. We enable for clients that can accept array content parts
-    // (Anthropic and OpenAI/OpenRouter vision models). Other clients (e.g. OpenCode Zen)
-    // remain text-only and get an honest notice instead of a 400.
-    const supportsImages = true;
+    // Image support is decided by the RESOLVED CLIENT (#145). This was
+    // hardcoded to true, so a text-only client (OpenCode Zen, which forwards
+    // `messages` verbatim to an endpoint that rejects array content) got a
+    // provider 400 instead of the documented "cannot view images" notice.
+    const supportsImages = clientAcceptsImageParts(client, { openCodeZenClient });
 
     const { text, usage } = await client.chatCompletion({
       model: providerModelId,
@@ -270,7 +283,7 @@ export async function POST(request: Request) {
         systemPrompt: buildSystemPrompt(config, agent),
         message,
         attachments,
-        history: body.history,
+        history: limits.history,
         supportsImages,
       }),
     });

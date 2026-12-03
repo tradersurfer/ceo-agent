@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 const { handleStripeWebhook } = require('./handler');
 const { getRuntime } = require('../../../../lib/ceoAgentServer');
+const { readBodyText, BodyTooLargeError, STRIPE_BODY_LIMIT_BYTES } = require('../../../../lib/requestLimits');
 
 // Force the Node.js runtime (not Edge): signature verification needs
 // Node's crypto module (lib/stripeWebhookVerify.js), same requirement
@@ -22,7 +23,17 @@ export const runtime = 'nodejs';
  * response this route returns (see handler.js).
  */
 export async function POST(request: Request) {
-  const rawBody = await request.text();
+  // Bounded raw read (#139): unauthenticated callers reach this route, and
+  // the signature can only be checked after the body is read.
+  let rawBody: string;
+  try {
+    rawBody = await readBodyText(request, STRIPE_BODY_LIMIT_BYTES);
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      return NextResponse.json({ error: 'Payload too large.' }, { status: 413 });
+    }
+    return NextResponse.json({ error: 'Could not read request body.' }, { status: 400 });
+  }
   const signatureHeader = request.headers.get('stripe-signature');
   const { runtime } = getRuntime();
 
