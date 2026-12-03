@@ -1,4 +1,7 @@
 import { NextResponse } from 'next/server';
+const { readJsonBody } = require('../../../../lib/requestLimits');
+// Config, agent definitions and dispatch tasks are small; 64 KiB is ample.
+const SMALL_JSON_LIMIT_BYTES = 64 * 1024;
 const path = require('path');
 const { loadConfig, saveConfig, resetRuntimeCache } = require('../../../../lib/ceoAgentServer');
 const { validateCustomAgentInput, buildCustomAgentEntry } = require('../../../../lib/customAgents');
@@ -10,12 +13,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Run setup first (npm run setup) before adding agents.' }, { status: 400 });
   }
 
-  let body: Record<string, unknown>;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  // Bounded read (#139): never buffer an arbitrarily large body.
+  const parsed = await readJsonBody(request, SMALL_JSON_LIMIT_BYTES);
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: parsed.status });
   }
+  const body: Record<string, unknown> = parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body) ? parsed.body : {};
 
   const registry = new AgentRegistry(path.join(process.cwd(), 'registry', 'agent-registry.json'));
   const builtinIds = registry.listAgents().map((a: any) => a.id);

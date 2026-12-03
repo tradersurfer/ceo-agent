@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { checkRateLimit, rateLimitKey } from '../dispatch/handler';
-const { saveUpload, getUploadMetadata, readUpload, MAX_UPLOAD_BYTES } = require('../../../lib/uploadStore');
+const { saveUpload, getUploadMetadata, readUpload, MAX_UPLOAD_BYTES, UploadQuotaError } = require('../../../lib/uploadStore');
+const { declaredLengthExceeds, MULTIPART_OVERHEAD_BYTES } = require('../../../lib/requestLimits');
+const { downloadHeaders } = require('../../../lib/downloadHeaders');
 
 /**
  * POST /api/uploads
@@ -14,6 +16,13 @@ export async function POST(request: Request) {
   const rateLimit = await checkRateLimit(rateLimitKey(request.headers, 'uploads'));
   if (!rateLimit.allowed) {
     return NextResponse.json({ error: 'Rate limit exceeded. Try again shortly.' }, { status: 429 });
+  }
+
+  // Reject before formData() buffers the whole body (#139). A body without
+  // Content-Length (chunked) is still buffered by formData(); the dashboard
+  // client always sends a length, and the per-file check below still runs.
+  if (declaredLengthExceeds(request.headers, MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES)) {
+    return NextResponse.json({ error: `File exceeds the ${MAX_UPLOAD_BYTES}-byte limit.` }, { status: 413 });
   }
 
   let formData: FormData;
@@ -37,6 +46,9 @@ export async function POST(request: Request) {
     const metadata = saveUpload({ filename: file.name, buffer, mimeType: file.type || null });
     return NextResponse.json({ status: 'ok', ...metadata });
   } catch (err) {
+    if (err instanceof UploadQuotaError) {
+      return NextResponse.json({ error: err.message }, { status: 507 });
+    }
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: 'Upload failed', detail: message }, { status: 400 });
   }
@@ -73,10 +85,7 @@ export async function GET(request: Request) {
 
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,
-    headers: {
-      'Content-Type': metadata.mimeType || 'application/octet-stream',
-      'Content-Disposition': `attachment; filename="${metadata.filename.replace(/"/g, '')}"`,
-      'Content-Length': String(metadata.size),
-    },
+    // Safe type allowlist, nosniff, sandbox CSP and RFC 5987 filename (#146).
+    headers: downloadHeaders(metadata),
   });
 }

@@ -1,3 +1,5 @@
+const { buildSecurityHeaders } = require('./lib/securityHeaders');
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // docx (added for issue #44's document-creation skills, core/skills/
@@ -10,5 +12,9 @@ const nextConfig = {
   // excluding them from the webpack bundle and letting Node's native
   // require() resolve them at runtime is correct, not a workaround.
   serverExternalPackages: ['docx', 'pdf-lib', 'exceljs'],
+  // CSP, nosniff, referrer and framing protections on every response (#140).
+  async headers() {
+    return [{ source: '/:path*', headers: buildSecurityHeaders({ dev: process.env.NODE_ENV !== 'production' }) }];
+  },
 };
 module.exports = nextConfig;
