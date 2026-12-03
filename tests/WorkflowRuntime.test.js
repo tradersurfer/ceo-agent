@@ -113,9 +113,10 @@ test('retries a failing step up to max_attempts before marking it failed', async
   const workflow = { id: 'wf-retry', steps: [{ id: 'step1', type: 'flaky', max_attempts: 3 }] };
 
   let run = await runtime.execute({ workflow });
-  assert.equal(run.steps[0].status, 'pending');
+  assert.equal(run.steps[0].status, 'waiting');
+  assert.ok(run.steps[0].scheduledFor, 'a retry must be scheduled so WorkflowScheduler can find it');
   run = await runtime.resume(run.id, workflow);
-  assert.equal(run.steps[0].status, 'pending');
+  assert.equal(run.steps[0].status, 'waiting');
   run = await runtime.resume(run.id, workflow);
   assert.equal(run.status, 'failed');
   assert.equal(run.steps[0].status, 'failed');
@@ -133,7 +134,7 @@ test('succeeds on a later attempt within max_attempts', async () => {
   const workflow = { id: 'wf-retry-success', steps: [{ id: 'step1', type: 'flaky-then-ok', max_attempts: 3 }] };
 
   let run = await runtime.execute({ workflow });
-  assert.equal(run.steps[0].status, 'pending');
+  assert.equal(run.steps[0].status, 'waiting');
   run = await runtime.resume(run.id, workflow);
   assert.equal(run.status, 'completed');
   assert.equal(run.steps[0].status, 'completed');

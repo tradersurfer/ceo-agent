@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { checkRateLimit } from '../dispatch/handler';
+import { checkRateLimit, rateLimitKey } from '../dispatch/handler';
 const { saveUpload, getUploadMetadata, readUpload, MAX_UPLOAD_BYTES } = require('../../../lib/uploadStore');
 
 /**
@@ -11,8 +11,7 @@ const { saveUpload, getUploadMetadata, readUpload, MAX_UPLOAD_BYTES } = require(
  * reference via `attachmentIds`.
  */
 export async function POST(request: Request) {
-  const clientKey = request.headers.get('x-forwarded-for') || 'unknown';
-  const rateLimit = await checkRateLimit(clientKey);
+  const rateLimit = await checkRateLimit(rateLimitKey(request.headers, 'uploads'));
   if (!rateLimit.allowed) {
     return NextResponse.json({ error: 'Rate limit exceeded. Try again shortly.' }, { status: 429 });
   }

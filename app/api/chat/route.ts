@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { checkRateLimit } from '../dispatch/handler';
+import { checkRateLimit, rateLimitKey } from '../dispatch/handler';
 const { getRuntime, ensureModelsResolved, openRouterClient, anthropicClient, openAIClient, googleClient, xaiClient, openCodeZenClient, buildSystemPrompt } = require('../../../lib/ceoAgentServer');
 const { friendlyMessageFor } = require('../../../lib/userMessages');
 const { getUploadMetadata, readUpload } = require('../../../lib/uploadStore');
@@ -119,8 +119,7 @@ function buildConversationMessages({ systemPrompt, message, attachments, history
 }
 
 export async function POST(request: Request) {
-  const clientKey = request.headers.get('x-forwarded-for') || 'unknown';
-  const rateLimit = await checkRateLimit(clientKey);
+  const rateLimit = await checkRateLimit(rateLimitKey(request.headers, 'chat'));
   if (!rateLimit.allowed) {
     return NextResponse.json({
       error: 'Rate limit exceeded. Try again shortly.',

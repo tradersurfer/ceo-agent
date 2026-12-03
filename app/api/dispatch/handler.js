@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { InMemoryRateLimiter, createRateLimiter } = require('../../../ceo-core/RateLimiter');
+const { InMemoryRateLimiter, createRateLimiter, rateLimitKey } = require('../../../ceo-core/RateLimiter');
 const MemoryClient = require('../../../sdk/MemoryClient');
 const SalesIntakeBridge = require('../../../departments-subagents/marketing/sales-intake/src/SalesIntakeBridge');
 const OnboardingCommsBridge = require('../../../departments-subagents/marketing/onboarding-comms/src/OnboardingCommsBridge');
@@ -161,4 +161,4 @@ async function recordDispatchMemory(agentId, task) {
   }));
 }
 
-module.exports = { isAuthorized, validateBody, buildTask, routeToAgent, recordDispatchMemory, checkRateLimit };
+module.exports = { isAuthorized, validateBody, buildTask, routeToAgent, recordDispatchMemory, checkRateLimit, rateLimitKey };

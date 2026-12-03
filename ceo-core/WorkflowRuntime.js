@@ -1,4 +1,5 @@
 const { EventEmitter } = require('events');
+const { randomUUID } = require('crypto');
 
 const TERMINAL = new Set(['completed', 'failed', 'skipped']);
 
@@ -61,7 +62,9 @@ class WorkflowRuntime {
     if (!workflow || !workflow.id || !Array.isArray(workflow.steps)) throw new Error('A workflow with id and steps is required.');
     const now = this.clock();
     const record = {
-      id: id || `${workflow.id}:${now.getTime()}`,
+      // Random suffix: a bare millisecond timestamp collided for concurrent
+      // starts, and createIfAbsent then silently returned the other run.
+      id: id || `${workflow.id}:${now.getTime()}:${randomUUID()}`,
       workflowId: workflow.id,
       status: 'running',
       input: clone(input),
@@ -97,54 +100,170 @@ class WorkflowRuntime {
 
   async _run(record, workflow) {
     const now = this.clock();
-    let waiting = false;
-    for (const step of workflow.steps) {
-      const state = record.steps.find(item => item.id === step.id);
-      if (!state || TERMINAL.has(state.status)) continue;
-      if (step.depends_on) {
-        const dependency = record.steps.find(item => item.id === step.depends_on);
-        if (!dependency || dependency.status === 'failed') { state.status = 'failed'; state.error = `Dependency failed: ${step.depends_on}`; continue; }
-        if (dependency.status !== 'completed' && dependency.status !== 'skipped') { waiting = true; continue; }
-      }
-      if (step.condition && !this._conditionPasses(step.condition, record)) {
-        state.status = 'skipped';
-        await this._record(record, 'workflow.step.skipped', step, { reason: 'condition' });
-        continue;
-      }
-      const due = addDelay(new Date(record.createdAt), step);
-      if (due > now) {
-        state.status = 'waiting';
-        state.scheduledFor = due.toISOString();
-        waiting = true;
-        await this._record(record, 'workflow.step.waiting', step, { scheduledFor: state.scheduledFor });
-        continue;
-      }
-      const executor = this.executors.get(step.type);
-      if (!executor) { state.status = 'failed'; state.error = `No executor registered for step type: ${step.type}`; await this._record(record, 'workflow.step.failed', step, { error: state.error }); continue; }
-      state.attempts += 1;
-      try {
-        const result = await executor({ step: clone(step), input: clone(record.input), context: clone(record.context), outputs: clone(record.outputs), run: clone(record) });
-        if (!result || result.status === 'failed') throw new Error((result && result.error) || 'Workflow executor reported failure.');
-        state.status = 'completed';
-        state.output = clone(result);
-        record.outputs[step.id] = clone(result);
-        await this._record(record, 'workflow.step.completed', step, { output: result });
-      } catch (error) {
+    // Steps attempted (or deferred) in THIS pass -- a retry is never re-run
+    // inside the same _run call; it is scheduled for the next resume.
+    const settled = new Set();
+
+    // Repeat passes until nothing changes, so a step whose depends_on target
+    // is declared LATER in the list still runs once that target completes
+    // (issue #136) instead of leaving the run waiting forever.
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const step of workflow.steps) {
+        const state = record.steps.find(item => item.id === step.id);
+        if (!state || TERMINAL.has(state.status) || settled.has(step.id)) continue;
+
+        if (step.depends_on) {
+          const dependency = record.steps.find(item => item.id === step.depends_on);
+          if (!dependency) {
+            await this._failStep(record, step, state, `Unknown dependency: ${step.depends_on}`);
+            progressed = true;
+            continue;
+          }
+          if (dependency.status === 'failed') {
+            await this._failStep(record, step, state, `Dependency failed: ${step.depends_on}`);
+            progressed = true;
+            continue;
+          }
+          if (dependency.status !== 'completed' && dependency.status !== 'skipped') continue;
+        }
+
+        // Condition evaluation can throw (unknown operator, missing field).
+        // It used to run outside any try/catch, rejecting _run and stranding
+        // the stored record in 'running' forever (issue #135).
+        let conditionPasses = true;
+        try {
+          conditionPasses = !step.condition || this._conditionPasses(step.condition, record);
+        } catch (error) {
+          await this._failStep(record, step, state, error.message);
+          progressed = true;
+          continue;
+        }
+        if (!conditionPasses) {
+          state.status = 'skipped';
+          await this._safeRecord(record, 'workflow.step.skipped', step, { reason: 'condition' });
+          progressed = true;
+          continue;
+        }
+
+        const due = addDelay(new Date(record.createdAt), step);
+        const retryAt = state.status === 'waiting' && state.scheduledFor ? new Date(state.scheduledFor) : null;
+        const notBefore = retryAt && retryAt > due ? retryAt : due;
+        if (notBefore > now) {
+          settled.add(step.id);
+          if (state.status !== 'waiting' || state.scheduledFor !== notBefore.toISOString()) {
+            state.status = 'waiting';
+            state.scheduledFor = notBefore.toISOString();
+            await this._safeRecord(record, 'workflow.step.waiting', step, { scheduledFor: state.scheduledFor });
+          }
+          continue;
+        }
+
+        const executor = this.executors.get(step.type);
+        if (!executor) {
+          await this._failStep(record, step, state, `No executor registered for step type: ${step.type}`);
+          progressed = true;
+          continue;
+        }
+
+        settled.add(step.id);
+        progressed = true;
+        state.attempts += 1;
+        let result;
+        let failure = null;
+        try {
+          result = await executor({
+            step: clone(step),
+            input: clone(record.input),
+            context: clone(record.context),
+            outputs: clone(record.outputs),
+            run: clone(record),
+            // Stable per attempt, so executors with real side effects can
+            // dedupe a replayed attempt.
+            idempotencyKey: `${record.id}:${step.id}:${state.attempts}`,
+          });
+          if (!result || result.status === 'failed') throw new Error((result && result.error) || 'Workflow executor reported failure.');
+        } catch (error) {
+          failure = error;
+        }
+
+        // State transitions happen OUTSIDE the executor's try: an audit-log
+        // failure after a successful side effect must never mark the step
+        // failed/retrying and cause the side effect to run again (issue #134).
+        if (!failure) {
+          state.status = 'completed';
+          delete state.scheduledFor;
+          delete state.error;
+          state.output = clone(result);
+          record.outputs[step.id] = clone(result);
+          await this._safeRecord(record, 'workflow.step.completed', step, { output: result });
+          continue;
+        }
+
         const maxAttempts = Number(step.max_attempts || (step.retry && step.retry.max_attempts) || 1);
-        if (state.attempts < maxAttempts) { state.status = 'pending'; await this._record(record, 'workflow.step.retrying', step, { attempts: state.attempts, error: error.message }); }
-        else { state.status = 'failed'; state.error = error.message; await this._record(record, 'workflow.step.failed', step, { attempts: state.attempts, error: error.message }); }
+        if (state.attempts < maxAttempts) {
+          // 'waiting' + scheduledFor (not 'pending'): WorkflowScheduler only
+          // discovers runs through a waiting step's scheduledFor, so a
+          // 'pending' retry was never resumed automatically (issue #133).
+          const delayMs = Number(step.retry_delay_ms ?? (step.retry && step.retry.delay_ms) ?? 0) || 0;
+          state.status = 'waiting';
+          state.scheduledFor = new Date(now.getTime() + Math.max(0, delayMs)).toISOString();
+          state.error = failure.message;
+          await this._safeRecord(record, 'workflow.step.retrying', step, { attempts: state.attempts, error: failure.message, scheduledFor: state.scheduledFor });
+        } else {
+          state.status = 'failed';
+          state.error = failure.message;
+          await this._safeRecord(record, 'workflow.step.failed', step, { attempts: state.attempts, error: failure.message });
+        }
       }
     }
+
+    // Any step still pending with nothing scheduled can never become
+    // runnable (e.g. a depends_on cycle) -- fail it rather than leaving the
+    // run 'waiting' with nothing for the scheduler to wake.
+    const anythingScheduled = record.steps.some(step => step.status === 'waiting' && step.scheduledFor);
+    if (!anythingScheduled) {
+      for (const state of record.steps) {
+        if (state.status === 'pending') {
+          const step = workflow.steps.find(item => item.id === state.id) || { id: state.id };
+          await this._failStep(record, step, state, 'Step can never run: unresolvable dependency.');
+        }
+      }
+    }
+
     const failed = record.steps.some(step => step.status === 'failed');
     const pending = record.steps.some(step => !TERMINAL.has(step.status));
-    record.status = failed ? 'failed' : pending || waiting ? 'waiting' : 'completed';
+    record.status = failed ? 'failed' : pending ? 'waiting' : 'completed';
     record.updatedAt = this.clock().toISOString();
     await this.store.save(record);
-    await this._record(record, `workflow.${record.status}`, null, { workflowId: record.workflowId });
+    await this._safeRecord(record, `workflow.${record.status}`, null, { workflowId: record.workflowId });
     return clone(record);
   }
 
+  async _failStep(record, step, state, message) {
+    state.status = 'failed';
+    state.error = message;
+    delete state.scheduledFor;
+    await this._safeRecord(record, 'workflow.step.failed', step, { error: message });
+  }
+
+  /**
+   * Audit/event emission that can never change workflow state. A failing
+   * audit sink or event listener is reported, not propagated.
+   */
+  async _safeRecord(record, event, step, data) {
+    try {
+      await this._record(record, event, step, data);
+    } catch (error) {
+      if (process.env.NODE_ENV !== 'test') console.warn('[workflow-audit] failed to record', event, error && error.message);
+    }
+  }
+
   _conditionPasses(condition, record) {
+    if (!condition || typeof condition.field !== 'string' || !condition.field) {
+      throw new Error('Workflow condition requires a non-empty string field.');
+    }
     const value = condition.field.split('.').reduce((current, key) => current == null ? undefined : current[key], { ...record.input, ...record.context });
     if (condition.operator === 'eq') return value === condition.value;
     if (condition.operator === 'exists') return value !== undefined && value !== null;

@@ -83,7 +83,12 @@ export async function POST(request: Request) {
     principalName: typeof body.principalName === 'string' ? body.principalName.trim() : existing.principalName || '',
     businessContext: typeof body.businessContext === 'string' ? body.businessContext.trim() : existing.businessContext || '',
     activeDepartments,
-    costMode: body.costMode === 'efficient' ? 'efficient' : 'flagship',
+    // An omitted/invalid costMode keeps the EXISTING value (same rule as
+    // ceoMode below). Previously any request without costMode -- e.g.
+    // ConnectionsView's key-only save -- silently reset it to 'flagship'.
+    costMode: body.costMode === 'efficient' || body.costMode === 'flagship'
+      ? body.costMode
+      : (existing.costMode || 'flagship'),
     // Unlike costMode above, an omitted/invalid ceoMode falls back to the
     // EXISTING config value, not always to the default — a caller that
     // POSTs only { ceoMode } (the chat chip toggle) must not silently
@@ -96,8 +101,6 @@ export async function POST(request: Request) {
     createdAt: existing.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
-
-  saveConfig(config);
 
   // Provider keys are verified against the provider's own API BEFORE any
   // key is written. Two rules this block exists to enforce:
@@ -116,6 +119,11 @@ export async function POST(request: Request) {
   // carries exactly one key, and sequential verification keeps the
   // "first invalid key wins" error message deterministic and avoids
   // several simultaneous outbound calls on save.
+  //
+  // Ordering: ALL submitted keys are verified first, and only then is the
+  // config saved and any key written. Previously saveConfig() ran before
+  // verification, so a request rejected with 400/502 still mutated config.
+  const verifiedKeys: Array<[string, string]> = [];
   if (body.providerKeys && typeof body.providerKeys === 'object') {
     const submitted = body.providerKeys as Record<string, unknown>;
     const labels: Record<string, string> = Object.fromEntries(
@@ -147,7 +155,19 @@ export async function POST(request: Request) {
         );
       }
 
-      setProviderKey(providerId, key.trim());
+      verifiedKeys.push([providerId, key.trim()]);
+    }
+  }
+
+  saveConfig(config);
+  for (const [providerId, key] of verifiedKeys) {
+    try {
+      setProviderKey(providerId, key);
+    } catch {
+      return NextResponse.json(
+        { error: 'That key contains characters that cannot be stored.', errorCode: 'invalid', provider: providerId, saved: false },
+        { status: 400 }
+      );
     }
   }
 

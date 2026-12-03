@@ -1,6 +1,7 @@
 const RATE_LIMIT_TABLE = 'rate_limit_hits';
 const DEFAULT_WINDOW_MS = 60_000;
 const DEFAULT_MAX_REQUESTS = 30;
+const DEFAULT_MAX_KEYS = 10_000;
 
 /**
  * In-memory sliding-window rate limiter. Default for single-instance
@@ -8,10 +9,26 @@ const DEFAULT_MAX_REQUESTS = 30;
  * share across instances.
  */
 class InMemoryRateLimiter {
-  constructor({ windowMs = DEFAULT_WINDOW_MS, maxRequests = DEFAULT_MAX_REQUESTS } = {}) {
+  constructor({ windowMs = DEFAULT_WINDOW_MS, maxRequests = DEFAULT_MAX_REQUESTS, maxKeys = DEFAULT_MAX_KEYS } = {}) {
     this.windowMs = windowMs;
     this.maxRequests = maxRequests;
+    this.maxKeys = maxKeys;
     this.hits = new Map(); // key -> array of hit timestamps (ms)
+  }
+
+  /**
+   * Drops keys with no hits inside the window, then (if still over maxKeys)
+   * the oldest-inserted keys. Bounds memory under key-churn (issue #129):
+   * previously every distinct key was retained forever.
+   * @param {number} windowStart
+   */
+  _evict(windowStart) {
+    for (const [key, timestamps] of this.hits) {
+      if (!timestamps.length || timestamps[timestamps.length - 1] <= windowStart) this.hits.delete(key);
+    }
+    while (this.hits.size >= this.maxKeys) {
+      this.hits.delete(this.hits.keys().next().value);
+    }
   }
 
   /**
@@ -22,6 +39,7 @@ class InMemoryRateLimiter {
   async check(key) {
     const now = Date.now();
     const windowStart = now - this.windowMs;
+    if (!this.hits.has(key) && this.hits.size >= this.maxKeys) this._evict(windowStart);
     const timestamps = (this.hits.get(key) || []).filter(t => t > windowStart);
 
     if (timestamps.length >= this.maxRequests) {
@@ -120,6 +138,31 @@ class SupabaseRateLimiter {
 }
 
 /**
+ * Derives the rate-limit identity for a request (issue #129).
+ *
+ * X-Forwarded-For is client-controlled unless a trusted reverse proxy sets
+ * it, so it is only honoured when CEO_AGENT_TRUST_PROXY=1 -- and then only
+ * its RIGHT-MOST entry (the hop the trusted proxy appended), never the
+ * left-most one a client can forge. Otherwise every caller shares one
+ * 'local' identity, which is accurate for the default 127.0.0.1 binding.
+ * The route name is part of the key so one endpoint's traffic cannot exhaust
+ * another endpoint's budget.
+ * @param {{get(name: string): string|null}} headers Request headers.
+ * @param {string} route Bucket name, e.g. 'chat', 'uploads', 'dispatch'.
+ * @param {object} [env] Environment source (defaults to process.env).
+ * @returns {string}
+ */
+function rateLimitKey(headers, route, env = process.env) {
+  let client = 'local';
+  if (env.CEO_AGENT_TRUST_PROXY === '1') {
+    const forwarded = (headers && headers.get('x-forwarded-for')) || '';
+    const hops = forwarded.split(',').map(hop => hop.trim()).filter(Boolean);
+    if (hops.length) client = hops[hops.length - 1];
+  }
+  return `${route}:${client}`;
+}
+
+/**
  * Returns a Supabase-backed rate limiter when configured, or `null`
  * otherwise so the caller falls back to `InMemoryRateLimiter`. Mirrors
  * `createWorkflowPersistence`'s optional/lazy posture.
@@ -136,7 +179,9 @@ module.exports = {
   InMemoryRateLimiter,
   SupabaseRateLimiter,
   createRateLimiter,
+  rateLimitKey,
   RATE_LIMIT_TABLE,
+  DEFAULT_MAX_KEYS,
   DEFAULT_WINDOW_MS,
   DEFAULT_MAX_REQUESTS,
 };
