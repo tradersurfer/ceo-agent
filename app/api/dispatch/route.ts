@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { isAuthorized, validateBody, buildTask, routeToAgent, checkRateLimit } from './handler';
+import { isAuthorized, validateBody, buildTask, routeToAgent, checkRateLimit, rateLimitKey } from './handler';
 const { getRuntime } = require('../../../lib/ceoAgentServer');
 
 /**
@@ -11,15 +11,22 @@ const { getRuntime } = require('../../../lib/ceoAgentServer');
  * Body: { agent, task_type, project, approved_by?, payload? }
  */
 export async function POST(request: Request) {
-  const clientKey = request.headers.get('x-forwarded-for') || 'unknown';
-  const rateLimit = await checkRateLimit(clientKey);
-  if (!rateLimit.allowed) {
-    return NextResponse.json({ error: 'Rate limit exceeded. Try again shortly.' }, { status: 429 });
-  }
-
+  // Auth is checked BEFORE the main rate-limit bucket (issue #129), so
+  // unauthenticated traffic can no longer exhaust the budget of authorized
+  // dispatch callers. Failed attempts are throttled in their own bucket to
+  // keep secret-guessing bounded.
   const provided = request.headers.get('x-dispatch-secret');
   if (!isAuthorized(provided, process.env.DISPATCH_SECRET)) {
+    const failures = await checkRateLimit(rateLimitKey(request.headers, 'dispatch-auth-fail'));
+    if (!failures.allowed) {
+      return NextResponse.json({ error: 'Rate limit exceeded. Try again shortly.' }, { status: 429 });
+    }
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const rateLimit = await checkRateLimit(rateLimitKey(request.headers, 'dispatch'));
+  if (!rateLimit.allowed) {
+    return NextResponse.json({ error: 'Rate limit exceeded. Try again shortly.' }, { status: 429 });
   }
 
   let body: Record<string, unknown>;

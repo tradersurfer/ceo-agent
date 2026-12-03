@@ -30,7 +30,9 @@ export async function POST(request: Request) {
     rawBody,
     signatureHeader,
     secret: process.env.STRIPE_WEBHOOK_SECRET || null,
-    skillExecutor: runtime.skillExecutor,
+    // getRuntime() returns runtime: null before setup; the handler already
+    // treats a missing skillExecutor as "verified, not classified" (#147).
+    skillExecutor: runtime ? runtime.skillExecutor : null,
   });
 
   return NextResponse.json(result.body, { status: result.httpStatus });

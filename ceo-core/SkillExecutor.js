@@ -86,9 +86,23 @@ class SkillExecutor {
 
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let timer;
+      // Race the handler against the timeout (issue #138). Aborting the
+      // signal alone only stops handlers that honour it; a handler that
+      // ignores it previously hung the caller indefinitely.
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          const err = new Error(`Skill timed out after ${timeoutMs}ms: ${skillName}`);
+          err.name = 'AbortError';
+          reject(err);
+        }, timeoutMs);
+      });
       try {
-        const output = await skill.handler(input, { signal: controller.signal });
+        const output = await Promise.race([
+          Promise.resolve().then(() => skill.handler(input, { signal: controller.signal })),
+          timeout,
+        ]);
         const outputErrors = validateShape(output, skill.outputSchema);
         if (outputErrors.length > 0) {
           return this._finish('failed', skillName, context, {
