@@ -4,6 +4,7 @@ const path = require('path');
 const readline = require('readline');
 const ui = require('./cliTheme');
 const { bootCommands } = require('./slash/registry');
+const { stripControlSequences } = require('../lib/terminalSafe');
 
 const ROOT = path.resolve(__dirname, '..');
 const CONFIG_PATH = path.join(ROOT, 'ceo-agent.config.json');
@@ -527,7 +528,8 @@ async function main() {
         ],
       });
       console.log('');
-      console.log(renderMarkdown(text.trim()));
+      // Sanitize before styling: model text must not carry its own escapes (#149).
+      console.log(renderMarkdown(stripControlSequences(text).trim()));
       const usageLine = formatUsageLine(usage);
       if (usageLine) console.log('\n' + ui.usageLine(usageLine));
       console.log('');
@@ -540,7 +542,7 @@ async function main() {
         pricing: runtime.modelBroker.getPricing(roleForAgent, config.costMode),
       }).catch(() => {}); // best-effort — never let audit persistence disrupt the chat response
     } catch (err) {
-      console.log(ui.errorLine(friendlyMessageFor('model_call_failed', err.message)));
+      console.log(ui.errorLine(friendlyMessageFor('model_call_failed', stripControlSequences(err.message))));
       console.log('');
     }
 

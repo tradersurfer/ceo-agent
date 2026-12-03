@@ -174,25 +174,48 @@ class MemoryClient {
 
   /**
    * Performs simple text search over title and content.
+   *
+   * Issue #148: this used to interpolate the caller's text into a PostgREST
+   * `.or()` filter string, where `,` `(` `)` `.` are filter syntax -- so
+   * search text could append arbitrary extra filters (e.g. widen the match
+   * to every row). Each column is now queried through `.ilike()`, which
+   * sends the pattern as a single URL-encoded value that PostgREST never
+   * parses as filter syntax, and the two result sets are merged.
    * @param {string} queryText Search text.
    * @param {object} options Search filters.
-   * @returns {Promise<object[]>} Matching memory_entries rows.
+   * @returns {Promise<object[]>} Matching memory_entries rows, newest first.
    */
   async searchByText(queryText, { tenantId, limit = DEFAULT_LIMIT } = {}) {
     if (!queryText) return [];
-    const escaped = String(queryText).replace(/[%_]/g, '\\$&');
-    let query = this.supabase
-      .from(MEMORY_TABLE)
-      .select('*')
-      .or(`title.ilike.%${escaped}%,content.ilike.%${escaped}%`)
-      .order('created_at', { ascending: false })
-      .limit(normalizeLimit(limit));
+    // Escape LIKE wildcards (and the escape character itself) so the text
+    // matches literally.
+    const pattern = `%${String(queryText).replace(/[\\%_]/g, '\\$&')}%`;
+    const max = normalizeLimit(limit);
 
-    if (tenantId !== undefined) query = query.eq('tenant_id', tenantId);
+    const searchColumn = async column => {
+      let query = this.supabase
+        .from(MEMORY_TABLE)
+        .select('*')
+        .ilike(column, pattern)
+        .order('created_at', { ascending: false })
+        .limit(max);
+      if (tenantId !== undefined) query = query.eq('tenant_id', tenantId);
+      const { data, error } = await query;
+      this._throwIfError(error);
+      return data || [];
+    };
 
-    const { data, error } = await query;
-    this._throwIfError(error);
-    return data || [];
+    const [byTitle, byContent] = await Promise.all([searchColumn('title'), searchColumn('content')]);
+    const seen = new Set();
+    const merged = [];
+    for (const row of [...byTitle, ...byContent]) {
+      const key = row && row.id !== undefined ? row.id : row;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(row);
+    }
+    merged.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    return merged.slice(0, max);
   }
 }
 
