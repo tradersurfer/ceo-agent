@@ -22,10 +22,12 @@ class FakeQuery {
 
   insert(row) { this._op = 'insert'; this._payload = row; return this; }
   upsert(row, opts = {}) { this._op = 'upsert'; this._payload = row; this._onConflict = opts.onConflict || 'id'; return this; }
+  delete() { this._op = 'delete'; return this; }
   select() { return this; }
   eq(col, val) { this._filters.push(r => r[col] === val); return this; }
   gte(col, val) { this._filters.push(r => r[col] >= val); return this; }
   lte(col, val) { this._filters.push(r => r[col] <= val); return this; }
+  lt(col, val) { this._filters.push(r => r[col] < val); return this; }
   order(col, { ascending = true } = {}) { this._order = { col, ascending }; return this; }
   limit(n) { this._limit = n; return this; }
 
@@ -41,6 +43,17 @@ class FakeQuery {
       }
       rows.push(row);
       return [row];
+    }
+    if (this._op === 'delete') {
+      const kept = [];
+      const removed = [];
+      for (const row of rows) {
+        if (this._filters.every(f => f(row))) removed.push(row);
+        else kept.push(row);
+      }
+      rows.length = 0;
+      rows.push(...kept);
+      return removed;
     }
     // upsert
     const key = this._onConflict;
@@ -64,7 +77,7 @@ class FakeQuery {
 
   _resolve() {
     try {
-      const data = (this._op === 'insert' || this._op === 'upsert') ? this._write() : this._read();
+      const data = (this._op === 'insert' || this._op === 'upsert' || this._op === 'delete') ? this._write() : this._read();
       return { data, error: null };
     } catch (error) {
       return { data: null, error };

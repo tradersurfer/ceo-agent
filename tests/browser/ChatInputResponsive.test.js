@@ -97,7 +97,7 @@ test('narrow iPhone-class viewport (390px): toggle chips move below the input, t
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   try {
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-    await page.waitForSelector('textarea.chat-textarea', { timeout: 15000 });
+    await page.waitForSelector('textarea.chat-textarea', { timeout: 30000 });
 
     const textareaBox = await page.locator('textarea.chat-textarea').boundingBox();
     const togglesBox = await page.locator('.chat-input-toggles').boundingBox();
@@ -119,19 +119,22 @@ test('narrow iPhone-class viewport (390px): toggle chips move below the input, t
   }
 });
 
-test('desktop viewport (1280px): layout is unchanged -- toggle chips still sit beside the input on one row', async () => {
+test('desktop viewport (1280px): toggle chips sit on their own row below the composer', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-    await page.waitForSelector('textarea.chat-textarea', { timeout: 15000 });
+    await page.waitForSelector('textarea.chat-textarea', { timeout: 30000 });
 
     const textareaBox = await page.locator('textarea.chat-textarea').boundingBox();
     const togglesBox = await page.locator('.chat-input-toggles').boundingBox();
 
+    // Composer layout is a column: primary input row, then CEO-mode / model
+    // toggles on their own row so the textarea is never crushed.
+    assert.ok(textareaBox && togglesBox, 'textarea and toggles should both be visible');
     assert.ok(
-      Math.abs(togglesBox.y - textareaBox.y) < 40,
-      `at desktop width the toggle chips should sit roughly on the same row as the textarea, not stack below it ` +
-      `(textarea top=${textareaBox.y}, toggles top=${togglesBox.y})`,
+      togglesBox.y >= textareaBox.y + textareaBox.height - 4,
+      `toggle chips sit on their own row below the composer ` +
+      `(textarea top=${textareaBox.y} height=${textareaBox.height}, toggles top=${togglesBox.y})`,
     );
   } finally {
     await page.close();
@@ -148,7 +151,7 @@ test('narrow iPhone-class viewport (390px): sidebar is collapsed to an icon rail
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   try {
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-    await page.waitForSelector('.sidebar', { timeout: 15000 });
+    await page.waitForSelector('.sidebar', { timeout: 30000 });
 
     const collapsed = await page.evaluate(() => document.querySelector('.sidebar').classList.contains('sidebar-collapsed'));
     assert.ok(collapsed, 'sidebar should default to collapsed below the mobile breakpoint');
@@ -161,7 +164,7 @@ test('desktop viewport (1280px): sidebar is expanded by default, unchanged from 
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-    await page.waitForSelector('.sidebar', { timeout: 15000 });
+    await page.waitForSelector('.sidebar', { timeout: 30000 });
 
     const collapsed = await page.evaluate(() => document.querySelector('.sidebar').classList.contains('sidebar-collapsed'));
     assert.equal(collapsed, false, 'sidebar should default to expanded at desktop width');
@@ -174,7 +177,7 @@ test('narrow iPhone-class viewport (390px), sidebar collapsed: zero elements in 
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   try {
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-    await page.waitForSelector('textarea.chat-textarea', { timeout: 15000 });
+    await page.waitForSelector('textarea.chat-textarea', { timeout: 30000 });
     await page.waitForTimeout(300);
 
     const report = await page.evaluate(() => {

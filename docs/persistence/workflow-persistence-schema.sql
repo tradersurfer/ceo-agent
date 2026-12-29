@@ -99,3 +99,51 @@ create index if not exists model_usage_model_idx      on model_usage (model);
 create index if not exists model_usage_tenant_id_idx  on model_usage (tenant_id);
 create index if not exists model_usage_agent_id_idx   on model_usage (agent_id);
 create index if not exists model_usage_event_time_idx on model_usage (event_time);
+
+-- Issue #132: tables in public are reachable through the Data API with the
+-- anon key unless RLS is on. Deny anon/authenticated; the app uses the
+-- service-role key, which bypasses RLS.
+alter table workflow_runs enable row level security;
+alter table workflow_audit enable row level security;
+alter table skill_audit enable row level security;
+alter table model_usage enable row level security;
+
+drop policy if exists workflow_runs_deny_anon on workflow_runs;
+drop policy if exists workflow_audit_deny_anon on workflow_audit;
+drop policy if exists skill_audit_deny_anon on skill_audit;
+drop policy if exists model_usage_deny_anon on model_usage;
+
+create policy workflow_runs_deny_anon on workflow_runs
+  for all to anon, authenticated using (false) with check (false);
+create policy workflow_audit_deny_anon on workflow_audit
+  for all to anon, authenticated using (false) with check (false);
+create policy skill_audit_deny_anon on skill_audit
+  for all to anon, authenticated using (false) with check (false);
+create policy model_usage_deny_anon on model_usage
+  for all to anon, authenticated using (false) with check (false);
+
+revoke update, delete on workflow_audit from anon, authenticated, public;
+revoke update, delete on skill_audit from anon, authenticated, public;
+revoke update, delete on model_usage from anon, authenticated, public;
+
+create or replace function forbid_audit_mutation()
+returns trigger language plpgsql as $$
+begin
+  raise exception 'audit tables are append-only';
+end;
+$$;
+
+drop trigger if exists workflow_audit_append_only on workflow_audit;
+create trigger workflow_audit_append_only
+  before update or delete on workflow_audit
+  for each row execute procedure forbid_audit_mutation();
+
+drop trigger if exists skill_audit_append_only on skill_audit;
+create trigger skill_audit_append_only
+  before update or delete on skill_audit
+  for each row execute procedure forbid_audit_mutation();
+
+drop trigger if exists model_usage_append_only on model_usage;
+create trigger model_usage_append_only
+  before update or delete on model_usage
+  for each row execute procedure forbid_audit_mutation();

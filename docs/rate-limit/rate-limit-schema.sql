@@ -21,3 +21,10 @@ create table if not exists rate_limit_hits (
 );
 
 create index if not exists rate_limit_hits_key_time_idx on rate_limit_hits (rate_key, hit_at);
+
+-- Issue #132 / #129: deny Data API access with the anon key, and keep a
+-- prune path so expired hits do not accumulate forever.
+alter table rate_limit_hits enable row level security;
+drop policy if exists rate_limit_hits_deny_anon on rate_limit_hits;
+create policy rate_limit_hits_deny_anon on rate_limit_hits
+  for all to anon, authenticated using (false) with check (false);

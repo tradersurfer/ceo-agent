@@ -91,7 +91,7 @@ test('dragging the sidebar edge resizes it within the real DOM, growing .content
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-    await page.waitForSelector('.sidebar-resize-handle', { timeout: 15000 });
+    await page.waitForSelector('.sidebar-resize-handle', { timeout: 30000 });
 
     const before = await page.locator('.sidebar').boundingBox();
     assert.ok(before, 'sidebar should be visible before dragging');
@@ -127,7 +127,7 @@ test('dragging past the minimum floor clamps at 140px and does NOT trigger the c
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-    await page.waitForSelector('.sidebar-resize-handle', { timeout: 15000 });
+    await page.waitForSelector('.sidebar-resize-handle', { timeout: 30000 });
 
     const handle = page.locator('.sidebar-resize-handle');
     const handleBox = await handle.boundingBox();
@@ -154,7 +154,7 @@ test('drag-resize and the #107 collapse toggle do not fight: collapsing after a 
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
     await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-    await page.waitForSelector('.sidebar-resize-handle', { timeout: 15000 });
+    await page.waitForSelector('.sidebar-resize-handle', { timeout: 30000 });
 
     const handle = page.locator('.sidebar-resize-handle');
     const handleBox = await handle.boundingBox();

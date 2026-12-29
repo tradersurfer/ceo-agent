@@ -12,7 +12,11 @@ const { getHealthReport } = require('../../../ceo-core/HealthReporter');
  * logs). Core logic lives in core/HealthReporter.js (testable without
  * Next.js).
  */
-export async function GET() {
+const { requireAdmin } = require('../../../lib/requireAdmin');
+
+export async function GET(request: Request) {
+  const denied = requireAdmin(request);
+  if (denied) return denied;
   const { runtime } = getRuntime();
   const report = await getHealthReport({ runtime, openRouterClient });
   const httpStatus = report.status === 'unhealthy' ? 503 : 200;

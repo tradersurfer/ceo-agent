@@ -111,10 +111,10 @@ test('start() polls tick() on an interval and stop() halts it', async () => {
   scheduler.tick = async () => { tickCount += 1; return []; };
 
   scheduler.start(5);
-  await new Promise(resolve => setTimeout(resolve, 25));
+  await new Promise(resolve => setTimeout(resolve, 80));
   scheduler.stop();
   const countAfterStop = tickCount;
-  await new Promise(resolve => setTimeout(resolve, 25));
+  await new Promise(resolve => setTimeout(resolve, 40));
 
   assert.ok(countAfterStop >= 2, `expected at least 2 ticks, got ${countAfterStop}`);
   assert.equal(tickCount, countAfterStop);

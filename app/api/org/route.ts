@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 const { getRuntime } = require('../../../lib/ceoAgentServer');
 
-export async function GET() {
+const { requireAdmin } = require('../../../lib/requireAdmin');
+
+export async function GET(request: Request) {
+  const denied = requireAdmin(request);
+  if (denied) return denied;
   const { runtime, config } = getRuntime();
   if (!runtime) {
     return NextResponse.json({ configured: false });

@@ -187,7 +187,7 @@ test('a Hermes workflow step only completes once the run actually resolves, not 
     // can't run here) -- submission (runTask -> triggered) is still real.
     bridges.hermes._gateway.awaitResolution = async () => ({ status: 'completed' });
 
-    const workflow = { id: 'wf-hermes-real-resolution', steps: [{ id: 'step1', type: 'cron_create' }] };
+    const workflow = { id: 'wf-hermes-real-resolution', steps: [{ id: 'step1', type: 'system_monitoring' }] };
     const run = await runtime.execute({ workflow, input: {} });
     assert.equal(run.status, 'completed');
     assert.equal(run.steps[0].output.bridgeResult.resolution.status, 'completed');
@@ -209,7 +209,7 @@ test('a Hermes workflow step FAILS when the run resolves to failed, not just whe
     const bridges = registerBridgeExecutors(runtime, { project: 'test-project' });
     bridges.hermes._gateway.awaitResolution = async () => ({ status: 'failed', reason: 'sandbox crashed mid-run' });
 
-    const workflow = { id: 'wf-hermes-real-failure', steps: [{ id: 'step1', type: 'cron_create' }] };
+    const workflow = { id: 'wf-hermes-real-failure', steps: [{ id: 'step1', type: 'system_monitoring' }] };
     const run = await runtime.execute({ workflow, input: {} });
     assert.equal(run.status, 'failed');
     assert.match(run.steps[0].error, /sandbox crashed mid-run/);

@@ -1,26 +1,72 @@
 const BaseBridge = require('../../../../sdk/BaseBridge');
 const { HermesGatewayClient, HermesGatewayError } = require('./HermesGatewayClient');
+const { approvalSecret, verifyApproval } = require('../../../../lib/approvalToken');
 
 const ALLOWED_APPROVERS = (process.env.CEO_AGENT_APPROVERS || 'ceo_agent')
   .split(',').map(s => s.trim()).filter(Boolean);
 const ALLOWED_PROJECTS = (process.env.CEO_AGENT_PROJECTS || '')
   .split(',').map(s => s.trim()).filter(Boolean);
-const ALLOWED_TASK_TYPES = [
-  'cron_create',
-  'webhook_subscribe',
-  'api_trigger',
-  'workflow_execution',
-  'skill_chain',
-  'sandbox_execution',
+
+// Observational / low-side-effect types stay on the default allowlist.
+// Execution-class types (#131) are opt-in via HERMES_ALLOWED_TASK_TYPES.
+const DEFAULT_SAFE_TASK_TYPES = [
   'system_monitoring',
   'alert_dispatch',
   'intake_parsing',
+  'memory_lookup',
+];
+const EXECUTION_CLASS_TASK_TYPES = [
+  'cron_create',
+  'webhook_subscribe',
+  'api_trigger',
+  'sandbox_execution',
   'crm_action',
+];
+const SIDE_EFFECTING_TASK_TYPES = new Set([
+  ...EXECUTION_CLASS_TASK_TYPES,
+  'workflow_execution',
+  'skill_chain',
   'scheduled_job',
   'file_processing',
-  'memory_lookup',
+  'automation_run',
+]);
+
+function resolveAllowedTaskTypes(env = process.env) {
+  const extra = String(env.HERMES_ALLOWED_TASK_TYPES || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  return [...new Set([...DEFAULT_SAFE_TASK_TYPES, ...extra])];
+}
+
+const ALLOWED_TASK_TYPES = resolveAllowedTaskTypes();
+// Full catalog of Hermes task types. Executors stay registered for the
+// catalog so registry drift checks still match; runtime allowlisting is
+// what actually admits a type (issue #131).
+const ALL_TASK_TYPES = [
+  ...DEFAULT_SAFE_TASK_TYPES,
+  ...EXECUTION_CLASS_TASK_TYPES,
+  'workflow_execution',
+  'skill_chain',
+  'scheduled_job',
+  'file_processing',
   'automation_run',
 ];
+
+function gatewayHostAllowed(gatewayUrl, env = process.env) {
+  if (!gatewayUrl) return true;
+  let hostname = '';
+  try {
+    hostname = new URL(gatewayUrl).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const allowlist = String(env.HERMES_EGRESS_ALLOWLIST || '127.0.0.1,localhost,::1')
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+  return allowlist.includes(hostname);
+}
 
 // ADR-009 §4's narrow, Hermes-specific off_limits stopgap — checked before
 // any network call. Phrases are the canonical text from
@@ -141,6 +187,11 @@ class HermesBridge extends BaseBridge {
 
     const offLimitMatch = this.checkOffLimits(task);
     if (offLimitMatch) {
+      // Regex matching is telemetry plus a best-effort block for obvious
+      // phrasings. It is not the security boundary (#131): synonyms and
+      // encoding still get past it, which is why execution-class types
+      // are off the default allowlist and side-effecting types need a
+      // signed human approval token.
       this.audit({ event: 'off_limits_block', agent: 'hermes', matched: offLimitMatch, task });
       return {
         agent: 'hermes',
@@ -150,6 +201,23 @@ class HermesBridge extends BaseBridge {
         actions_taken: ['Checked task against Hermes off_limits policy.'],
         timestamp: new Date().toISOString(),
       };
+    }
+
+    const taskType = task.type || (task.metadata && task.metadata.taskType) || null;
+    if (SIDE_EFFECTING_TASK_TYPES.has(taskType)) {
+      const secret = approvalSecret();
+      const token = task.approval_token || (task.metadata && task.metadata.approval_token) || null;
+      if (!verifyApproval(token, { secret, taskType, project: task.project, payload: task.payload || task.metadata })) {
+        this.audit({ event: 'approval_required', agent: 'hermes', taskType });
+        return {
+          agent: 'hermes',
+          status: 'blocked',
+          summary: 'HermesBridge blocked the task: side-effecting task types require a signed human approval token.',
+          blockers: ['signed human approval token required'],
+          actions_taken: ['Checked Hermes side-effecting task approval.'],
+          timestamp: new Date().toISOString(),
+        };
+      }
     }
 
     if (!this._gateway.isConfigured()) {
@@ -165,6 +233,18 @@ class HermesBridge extends BaseBridge {
           'Validated authorized task type.',
         ],
         task,
+        timestamp: new Date().toISOString(),
+      };
+    }
+
+    if (!gatewayHostAllowed(process.env.HERMES_GATEWAY_URL)) {
+      this.audit({ event: 'egress_blocked', agent: 'hermes', url: process.env.HERMES_GATEWAY_URL });
+      return {
+        agent: 'hermes',
+        status: 'blocked',
+        summary: 'HermesBridge blocked the task: gateway host is not on HERMES_EGRESS_ALLOWLIST.',
+        blockers: ['gateway host is not on the egress allowlist'],
+        actions_taken: ['Checked Hermes egress allowlist.'],
         timestamp: new Date().toISOString(),
       };
     }
@@ -240,3 +320,9 @@ class HermesBridge extends BaseBridge {
 }
 
 module.exports = HermesBridge;
+module.exports.DEFAULT_SAFE_TASK_TYPES = DEFAULT_SAFE_TASK_TYPES;
+module.exports.EXECUTION_CLASS_TASK_TYPES = EXECUTION_CLASS_TASK_TYPES;
+module.exports.SIDE_EFFECTING_TASK_TYPES = SIDE_EFFECTING_TASK_TYPES;
+module.exports.ALL_TASK_TYPES = ALL_TASK_TYPES;
+module.exports.resolveAllowedTaskTypes = resolveAllowedTaskTypes;
+module.exports.gatewayHostAllowed = gatewayHostAllowed;

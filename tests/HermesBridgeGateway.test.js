@@ -17,7 +17,7 @@ const { HermesGatewayClient } = require('../departments-subagents/operations/her
 
 const VALID = {
   agent: 'hermes',
-  type: 'cron_create',
+  type: 'system_monitoring',
   project: 'test-project',
   goal: 'schedule a job',
   task: 'create a cron job',
