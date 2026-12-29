@@ -174,7 +174,8 @@ test('an unresolved role (no flagship or efficient entry in the catalog) renders
   assert.equal(called, false, 'clicking a disabled chip must not fire onChange');
 });
 
-test('clicking a tier chip calls onChange with the current role and the new tier', () => {
+test('choosing a tier in the compact dropdown calls onChange with the role and the new tier', () => {
+  // Compact mode is a pill + dropdown (not inline chips): open it, then pick.
   let received = null;
   render(
     React.createElement(ModelSelector, {
@@ -187,8 +188,70 @@ test('clicking a tier chip calls onChange with the current role and the new tier
     })
   );
 
-  fireEvent.click(screen.getByText('Efficient'));
+  fireEvent.click(screen.getByRole('button', { expanded: false }));
+  fireEvent.click(screen.getByTestId('model-option-claude-efficient'));
   assert.deepEqual(received, { role: 'claude', tier: 'efficient' });
+});
+
+test('compact dropdown disables unresolved tiers individually, even inside a partly-resolved role', () => {
+  let called = false;
+  render(
+    React.createElement(ModelSelector, {
+      mode: 'compact',
+      active: true,
+      connected: true,
+      catalog: SAMPLE_CATALOG, // codex: flagship resolved, efficient/cheapest null
+      value: { role: 'claude', tier: 'flagship' },
+      onChange: () => { called = true; },
+    })
+  );
+
+  fireEvent.click(screen.getByRole('button', { expanded: false }));
+  assert.equal(screen.getByTestId('model-option-codex-flagship').disabled, false);
+  const unresolved = screen.getByTestId('model-option-codex-efficient');
+  assert.equal(unresolved.disabled, true);
+  fireEvent.click(unresolved);
+  assert.equal(called, false);
+});
+
+test('compact dropdown keeps sub-cent prices and labels null pricing as free', () => {
+  render(
+    React.createElement(ModelSelector, {
+      mode: 'compact',
+      active: true,
+      connected: true,
+      catalog: SAMPLE_CATALOG,
+      value: { role: 'claude', tier: 'flagship' },
+      onChange: () => {},
+    })
+  );
+
+  fireEvent.click(screen.getByRole('button', { expanded: false }));
+  assert.ok(screen.getByTestId('model-option-claude-cheapest').textContent.includes('$0.30/M'));
+  assert.ok(screen.getByTestId('model-option-codex-flagship').textContent.includes('free'));
+});
+
+test('BUG: switching a provider from not-connected to active does not violate the Rules of Hooks', () => {
+  // useState used to be declared after the early returns, so this rerender
+  // threw "Rendered more hooks than during the previous render".
+  const props = { mode: 'compact', active: true, catalog: SAMPLE_CATALOG, value: { role: 'claude', tier: 'flagship' }, onChange: () => {} };
+  const { rerender } = render(React.createElement(ModelSelector, { ...props, connected: false }));
+  assert.ok(screen.getByTestId('model-selector-inactive'));
+  rerender(React.createElement(ModelSelector, { ...props, connected: true }));
+  assert.ok(screen.getByTestId('model-selector-active'));
+  rerender(React.createElement(ModelSelector, { ...props, connected: false }));
+  assert.ok(screen.getByTestId('model-selector-inactive'));
+});
+
+test('a null-priced free model reads "free" in the strip even when its id does not say so', () => {
+  const freeCatalog = { free: { flagship: { apiModelId: 'vendor/zero-cost-model', pricing: null } } };
+  const { container } = render(
+    React.createElement(ModelSelector, {
+      mode: 'compact', active: true, connected: true, catalog: freeCatalog,
+      value: { role: 'free', tier: 'flagship' }, onChange: () => {},
+    })
+  );
+  assert.ok(container.querySelector('.model-selector-resolved').textContent.endsWith('free'));
 });
 
 // --- BYNGE Phase 2: active-but-no-catalog state (e.g. Anthropic direct

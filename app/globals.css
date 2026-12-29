@@ -117,6 +117,7 @@ button:disabled {
 .app-shell {
   display: flex;
   height: 100vh;
+  min-width: 0;
 }
 
 .sidebar {
@@ -125,6 +126,13 @@ button:disabled {
   padding: 16px 12px;
   flex-shrink: 0;
   border-right: 1px solid var(--border-subtle);
+  /* Drag-resize handle is position:absolute; this is its containing block. */
+  position: relative;
+}
+
+.sidebar-collapsed {
+  width: 56px;
+  padding: 16px 8px;
 }
 
 .sidebar-header {
@@ -268,6 +276,7 @@ button:disabled {
 
 .content {
   flex: 1;
+  min-width: 0;
   padding: 24px;
   overflow-y: auto;
 }
@@ -482,6 +491,11 @@ button:disabled {
    conversation to a sliver, so it drops below the chat instead — same 640px
    threshold the sidebar and composer already use rather than a second one. */
 @media (max-width: 900px) {
+  .app-shell {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 100vh;
+  }
   .right-sidebar {
     width: 100%;
     border-left: none;
@@ -508,6 +522,8 @@ button:disabled {
   display: flex;
   flex-direction: column;
   height: 100%;
+  width: 100%;
+  min-width: 0;
   max-width: 640px;
 }
 
@@ -784,6 +800,15 @@ button:disabled {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.chat-input-toggles .ceo-mode-selector,
+.chat-input-toggles .model-selector-axis,
+.chat-input-toggles .hint {
+  max-width: 100%;
+  min-width: 0;
 }
 
 /* Per-message actions (copy / edit / regenerate) revealed on the bubble. */
@@ -836,6 +861,7 @@ button:disabled {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 14px;
+  min-width: 0;
 }
 
 .org-card-header {
@@ -1011,9 +1037,16 @@ button:disabled {
 .status-row {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
   padding: 10px 14px;
   font-size: 13px;
   border-top: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.status-row > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .status-row:first-child {

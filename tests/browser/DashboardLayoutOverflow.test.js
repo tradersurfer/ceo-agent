@@ -92,7 +92,7 @@ test.after(async () => {
  */
 async function clickNavAndWait(page, label, targetSelector, { attempts = 5, perAttemptMs = 4000 } = {}) {
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    await page.getByLabel(label).click();
+    await page.getByRole('button', { name: label }).click();
     try {
       await page.waitForSelector(targetSelector, { timeout: perAttemptMs });
       return;

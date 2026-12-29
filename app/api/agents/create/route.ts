@@ -3,8 +3,12 @@ const path = require('path');
 const { loadConfig, saveConfig, resetRuntimeCache } = require('../../../../lib/ceoAgentServer');
 const { validateCustomAgentInput, buildCustomAgentEntry } = require('../../../../lib/customAgents');
 const AgentRegistry = require('../../../../sdk/AgentRegistry');
+const { requireAdmin } = require('../../../../lib/requireAdmin');
 
 export async function POST(request: Request) {
+  const denied = requireAdmin(request);
+  if (denied) return denied;
+
   const config = loadConfig();
   if (!config) {
     return NextResponse.json({ error: 'Run setup first (npm run setup) before adding agents.' }, { status: 400 });

@@ -104,6 +104,26 @@ const TIERS: { id: CostTier; label: string }[] = [
 // One line, all the facts a choice hinges on: model id, context window, and
 // prompt price. Completion price is deliberately omitted — at compact width
 // it wraps, and prompt price is the number that drives "is this expensive".
+/**
+ * Per-token catalog price -> display string, or null when price is unknown.
+ * Shared by the compact strip and the dropdown so both keep the same
+ * guarantees: scaled to per-million, sub-cent prices keep their magnitude
+ * instead of rounding to a misleading "$0.00", and an explicitly-null price
+ * reads as "free".
+ */
+export function formatPromptPrice(entry: CatalogEntry, suffix = '/M in'): string | null {
+  if (!entry) return null;
+  const promptPerToken = entry.pricing?.prompt;
+  if (typeof promptPerToken === 'number') {
+    const perMillion = promptPerToken * 1_000_000;
+    return perMillion < 0.01 && perMillion > 0
+      ? `$${perMillion.toFixed(4)}${suffix}`
+      : `$${perMillion.toFixed(2)}${suffix}`;
+  }
+  if (entry.pricing === null || entry.pricing?.prompt === null) return 'free';
+  return null;
+}
+
 export function formatCompactResolution(entry: CatalogEntry): string | null {
   if (!entry) return null;
 
@@ -122,18 +142,10 @@ export function formatCompactResolution(entry: CatalogEntry): string | null {
     // 1e6 before display. Forgetting that prints "$0.00/M in" — a number that
     // looks like a real price and is silently wrong, which is worse than omitting
     // it. Same scaling the expanded panel has always used.
-    const promptPerToken = entry.pricing?.prompt;
-    if (typeof promptPerToken === 'number') {
-      const perMillion = promptPerToken * 1_000_000;
-      // Sub-$0.01/M would round to a misleading "$0.00"; show the real magnitude.
-      parts.push(perMillion < 0.01 && perMillion > 0
-        ? `$${perMillion.toFixed(4)}/M in`
-        : `$${perMillion.toFixed(2)}/M in`);
-    } else if (entry.pricing?.prompt === null) {
-    // Explicitly null (vs undefined) means the resolver knows there is no price.
-    // The free roster is the real case: saying "free" beats showing nothing.
-    parts.push('free');
-  }
+  // Explicitly null pricing (or prompt price) means the resolver knows there
+  // is no price -- the free roster -- so it reads "free", not "unknown".
+  const price = formatPromptPrice(entry);
+  if (price) parts.push(price);
 
   return parts.join(' · ');
 }
@@ -166,6 +178,13 @@ export default function ModelSelector({
   onChange: (next: { role: ChatRole; tier: CostTier }) => void;
   disabled?: boolean;
 }) {
+  // Hooks MUST run before any early return (Rules of Hooks). This used to be
+  // declared below the not-connected/inactive/no-catalog returns, so a
+  // provider flipping between those states and the active state rendered a
+  // different number of hooks and React threw "Rendered more hooks than
+  // during the previous render".
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+
   // Bug: this used to gate the "direct calls enabled" message on `active`
   // alone (a static capability flag -- whether a real ProviderClient class
   // exists at all, from lib/providers.js's ACTIVE_PROVIDER_IDS -- true for
@@ -236,9 +255,11 @@ export default function ModelSelector({
   // Keeps the two-axis logic intact but hides the competing chips in the input row.
   // Clicking the pill opens a neat dropdown with roles as categories and tiers as selectable items,
   // plus the resolved model shown. Mimics a clean model picker with drill-down affordance.
-  const compactResolutionText = formatCompactResolution(selectedEntry) || `${value.role} ${value.tier}`;
-
-  const [dropdownOpen, setDropdownOpen] = useState(false);
+  // The resolved model keeps its `.model-selector-resolved` strip inside the
+  // pill (the contract tests/components/ModelSelector.test.jsx pins): which
+  // model, context window, prompt price. An unresolved selection shows plain
+  // role/tier text and deliberately no strip.
+  const compactResolution = formatCompactResolution(selectedEntry);
 
   function selectAndClose(newRole: ChatRole, newTier: CostTier) {
     onChange({ role: newRole, tier: newTier });
@@ -254,33 +275,39 @@ export default function ModelSelector({
         title="Select model / tier"
         aria-expanded={dropdownOpen}
       >
-        {compactResolutionText} ▾
+        {compactResolution
+          ? <span className="model-selector-resolved">{compactResolution}</span>
+          : <span className="model-selector-unresolved">{`${value.role} ${value.tier}`}</span>}
+        {' '}▾
       </button>
       {dropdownOpen && (
         <div className="model-dropdown" role="dialog" aria-label="Model selector">
           <div className="model-dropdown-header">Models</div>
           {ROLES.map(role => {
             const roleData = catalog ? catalog[role.id] : null;
-            const roleResolved = Boolean(roleData && (roleData.flagship || roleData.efficient || roleData.cheapest));
             return (
               <div key={role.id} className="model-category">
                 <div className="category-label">{role.label} — {role.hint}</div>
                 {TIERS.map(tier => {
                   const entry = roleData ? roleData[tier.id] : null;
                   const label = entry && entry.apiModelId ? entry.apiModelId : `${role.label} ${tier.label}`;
+                  const price = formatPromptPrice(entry, '/M');
                   return (
                     <button
                       key={tier.id}
                       type="button"
+                      data-testid={`model-option-${role.id}-${tier.id}`}
                       className={`model-option ${value.role === role.id && value.tier === tier.id ? 'active' : ''}`}
-                      disabled={disabled || !roleResolved}
+                      // Disabled per TIER, not per role: a role with one
+                      // resolved tier used to enable all three, and picking an
+                      // unresolved one failed later with "no resolved model".
+                      disabled={disabled || !entry}
                       onClick={() => selectAndClose(role.id, tier.id)}
                       title={label}
                     >
-                      {label}
-                      {entry && entry.pricing && entry.pricing.prompt != null && (
-                        <span className="price-hint"> · ${((entry.pricing.prompt || 0) * 1_000_000).toFixed(2)}/M</span>
-                      )}
+                      <span className="model-option-tier">{tier.label}</span>
+                      {' '}{label}
+                      {price && <span className="price-hint"> · {price}</span>}
                     </button>
                   );
                 })}

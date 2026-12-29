@@ -7,7 +7,7 @@ The schema lives in your own Supabase project (configured per install — see `.
 - `public.memory_sessions`: one active, completed, or handed-off work session.
 - `public.memory_entries`: chronological memory records linked to a tenant and optionally a session.
 
-RLS is enabled. Server-side code must use `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` from your own environment; never commit real keys.
+Apply `docs/persistence/memory-schema.sql`, which enables RLS. Server-side code must use `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` from your own environment; never commit real keys.
 
 ## Client
 
@@ -58,6 +58,6 @@ console.log(resumed.entries);
 To wire this up for your own install:
 
 1. Create a Supabase project.
-2. Run the schema migration for `memory_sessions` and `memory_entries` (see `sdk/MemoryStore.js` for the expected shape).
+2. Run `docs/persistence/memory-schema.sql` for `memory_sessions` and `memory_entries`. That file enables RLS with deny-all policies for anon/authenticated roles.
 3. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in your `.env`.
-4. Enable RLS on both tables before going to production.
+4. Confirm RLS is enabled on both tables before going to production.

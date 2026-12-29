@@ -4,6 +4,7 @@ const { PROVIDERS, PROVIDER_IDS, ACTIVE_PROVIDER_IDS } = require('../../../lib/p
 const { ALL_DEPARTMENTS, buildConnections, buildCatalog, buildFreeRoster, sanitizeDepartmentModelDefaults } = require('../../../lib/connectionsConfig');
 const { verifyProviderKey } = require('../../../lib/providerKeyValidation');
 const { CEO_MODES, DEFAULT_CEO_MODE } = require('../../../ceo-core/ceoModes');
+const { requireAdmin } = require('../../../lib/requireAdmin');
 
 async function buildConfigResponse(config: any) {
   const { runtime } = getRuntime();
@@ -56,7 +57,9 @@ async function buildConfigResponse(config: any) {
   };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const denied = requireAdmin(request);
+  if (denied) return denied;
   const config = loadConfig();
   if (!config) {
     return NextResponse.json({ configured: false });
@@ -65,6 +68,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const denied = requireAdmin(request);
+  if (denied) return denied;
+
   let body: Record<string, unknown>;
   try {
     body = await request.json();
@@ -83,7 +89,9 @@ export async function POST(request: Request) {
     principalName: typeof body.principalName === 'string' ? body.principalName.trim() : existing.principalName || '',
     businessContext: typeof body.businessContext === 'string' ? body.businessContext.trim() : existing.businessContext || '',
     activeDepartments,
-    costMode: body.costMode === 'efficient' ? 'efficient' : 'flagship',
+    costMode: body.costMode === 'efficient' || body.costMode === 'flagship'
+      ? body.costMode
+      : (existing.costMode || 'flagship'),
     // Unlike costMode above, an omitted/invalid ceoMode falls back to the
     // EXISTING config value, not always to the default — a caller that
     // POSTs only { ceoMode } (the chat chip toggle) must not silently
@@ -96,8 +104,6 @@ export async function POST(request: Request) {
     createdAt: existing.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
-
-  saveConfig(config);
 
   // Provider keys are verified against the provider's own API BEFORE any
   // key is written. Two rules this block exists to enforce:
@@ -150,6 +156,8 @@ export async function POST(request: Request) {
       setProviderKey(providerId, key.trim());
     }
   }
+
+  saveConfig(config);
 
   resetRuntimeCache();
 

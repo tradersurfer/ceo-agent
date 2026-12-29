@@ -1,10 +1,16 @@
 const crypto = require('crypto');
-const { InMemoryRateLimiter, createRateLimiter } = require('../../../ceo-core/RateLimiter');
+const { InMemoryRateLimiter, createRateLimiter, rateLimitKey } = require('../../../ceo-core/RateLimiter');
 const MemoryClient = require('../../../sdk/MemoryClient');
 const SalesIntakeBridge = require('../../../departments-subagents/marketing/sales-intake/src/SalesIntakeBridge');
 const OnboardingCommsBridge = require('../../../departments-subagents/marketing/onboarding-comms/src/OnboardingCommsBridge');
 const DisputeAgentBridge = require('../../../examples/dispute-agent/src/DisputeAgentBridge');
 const HermesBridge = require('../../../departments-subagents/operations/hermes/src/HermesBridge');
+const {
+  authenticateDispatch,
+  callerMayDispatch,
+  resolveTenantId,
+  MIN_SECRET_LENGTH,
+} = require('../../../lib/dispatchAuth');
 
 /**
  * Supervisor dispatch handler — pure Node.js, no Next.js dependency.
@@ -34,8 +40,12 @@ const rateLimiter = createRateLimiter() || new InMemoryRateLimiter();
  * @param {string} key Identifying key for the caller.
  * @returns {Promise<{allowed: boolean, remaining: number}>}
  */
-function checkRateLimit(key) {
-  return rateLimiter.check(key);
+async function checkRateLimit(key) {
+  try {
+    return await rateLimiter.check(key);
+  } catch {
+    return { allowed: false, remaining: 0 };
+  }
 }
 
 /**
@@ -48,10 +58,22 @@ function checkRateLimit(key) {
  */
 function isAuthorized(provided, expected) {
   if (!expected || !provided) return false;
+  if (String(expected).length < MIN_SECRET_LENGTH) return false;
   const providedBuf = Buffer.from(String(provided));
   const expectedBuf = Buffer.from(String(expected));
   if (providedBuf.length !== expectedBuf.length) return false;
   return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
+/**
+ * Resolves the authenticated dispatch principal. Prefers the multi-caller
+ * table when configured; otherwise falls back to DISPATCH_SECRET.
+ * @param {string|null} provided
+ * @param {object} [env]
+ * @returns {{id: string, agents: string[]|null, taskTypes: string[]|null}|null}
+ */
+function resolveDispatchPrincipal(provided, env = process.env) {
+  return authenticateDispatch(provided, env);
 }
 
 /**
@@ -69,18 +91,26 @@ function validateBody(body) {
 
 /**
  * Builds a normalized task object for a bridge.
+ * Approver identity and tenant come from the authenticated principal /
+ * install config, never from caller-supplied body fields (#130, #132).
  * @param {object} body
+ * @param {{id: string}|null} [principal]
  * @returns {object}
  */
-function buildTask(body) {
-  const { agent, task_type, project, approved_by = 'ceo_agent', payload = {} } = body;
+function buildTask(body, principal = null) {
+  const { agent, task_type, project, payload = {}, approval_token: approvalToken } = body;
+  const approvedBy = principal && principal.id ? principal.id : 'ceo_agent';
   return {
     agent,
     type: task_type,
     project,
     goal: `Execute ${task_type} for project ${project}`,
     task: `${task_type} dispatched by CEO Agent`,
-    approved_by,
+    approved_by: approvedBy,
+    approval_token: typeof approvalToken === 'string' ? approvalToken : (payload && payload.approval_token) || null,
+    tenantId: resolveTenantId(),
+    sessionId: null,
+    payload,
     metadata: { taskType: task_type, ...payload },
   };
 }
@@ -132,6 +162,8 @@ async function routeToAgent(agentId, task, runtime = null) {
 /**
  * Records dispatch activity in shared memory when Supabase is configured.
  * Memory write failures should not block dispatch execution.
+ * Tenant and session are taken from the authenticated install, never from
+ * caller payload (#132).
  * @param {string} agentId Target agent id.
  * @param {object} task Normalized task object.
  * @returns {Promise<object|null>} Created row, skipped record, or null.
@@ -143,8 +175,8 @@ async function recordDispatchMemory(agentId, task) {
 
   const memory = new MemoryClient();
   return memory.writeEntry({
-    tenantId: task.tenantId || task.tenant_id || (task.metadata && (task.metadata.tenantId || task.metadata.tenant_id)) || null,
-    sessionId: task.sessionId || task.session_id || (task.metadata && (task.metadata.sessionId || task.metadata.session_id)) || null,
+    tenantId: resolveTenantId(),
+    sessionId: null,
     agentSource: task.approved_by || 'ceo_agent',
     entryType: 'task_status',
     title: `Dispatch queued for ${agentId}`,
@@ -161,4 +193,14 @@ async function recordDispatchMemory(agentId, task) {
   }));
 }
 
-module.exports = { isAuthorized, validateBody, buildTask, routeToAgent, recordDispatchMemory, checkRateLimit };
+module.exports = {
+  isAuthorized,
+  resolveDispatchPrincipal,
+  callerMayDispatch,
+  validateBody,
+  buildTask,
+  routeToAgent,
+  recordDispatchMemory,
+  checkRateLimit,
+  rateLimitKey,
+};

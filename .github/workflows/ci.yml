@@ -36,7 +36,7 @@ jobs:
       - run: npm run web:build
 
   check-client-imports:
-    name: 'use client' CommonJS import check
+    name: "'use client' CommonJS import check"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

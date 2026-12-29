@@ -26,7 +26,9 @@ test('registers an executor for every allowed task type across all four bridges'
   for (const taskType of bridges.hermes.allowedTaskTypes) {
     assert.ok(runtime.executors.has(taskType), `Expected Hermes executor registered for ${taskType}`);
   }
-  assert.ok(runtime.executors.has('cron_create'), 'Expected Hermes cron_create executor registered');
+  assert.ok(runtime.executors.has('system_monitoring'), 'Expected Hermes system_monitoring executor registered');
+  assert.ok(runtime.executors.has('cron_create'), 'Hermes catalog executors stay registered even when the type is off the default allowlist');
+  assert.equal(bridges.hermes.allowedTaskTypes.includes('cron_create'), false, 'execution-class Hermes types stay off the default allowlist');
 });
 
 test('a validated Hermes workflow step is a workflow failure, not a false success (validated but not executed)', async () => {
@@ -35,7 +37,7 @@ test('a validated Hermes workflow step is a workflow failure, not a false succes
   // Hermes validates successfully (project is allowlisted) but returns 'queued'
   // because it does not execute an external runtime — this must NOT be reported
   // as workflow success.
-  const workflow = { id: 'wf-hermes-unexecuted', steps: [{ id: 'step1', type: 'cron_create' }] };
+  const workflow = { id: 'wf-hermes-unexecuted', steps: [{ id: 'step1', type: 'system_monitoring' }] };
   const run = await runtime.execute({ workflow, input: {} });
   assert.equal(run.status, 'failed');
   assert.equal(run.steps[0].status, 'failed');

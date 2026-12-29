@@ -17,20 +17,73 @@ export default function Home() {
   const [tab, setTab] = useState<Tab>('chat');
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [needsAuth, setNeedsAuth] = useState(false);
+  const [token, setToken] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
 
   async function refreshConfig() {
     const res = await fetch('/api/config');
+    if (res.status === 401) {
+      setNeedsAuth(true);
+      setLoading(false);
+      return;
+    }
     const data = await res.json();
     setConfig(data);
+    setNeedsAuth(false);
     setLoading(false);
   }
 
+  async function bootstrap() {
+    setLoading(true);
+    await fetch('/api/session');
+    await refreshConfig();
+  }
+
+  async function submitToken(event: React.FormEvent) {
+    event.preventDefault();
+    setAuthError(null);
+    const res = await fetch('/api/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    if (!res.ok) {
+      setAuthError('That admin token was not accepted.');
+      return;
+    }
+    setToken('');
+    await refreshConfig();
+  }
+
   useEffect(() => {
-    refreshConfig();
+    bootstrap();
   }, []);
 
   if (loading) {
     return <div className="empty-state">Loading...</div>;
+  }
+
+  if (needsAuth) {
+    return (
+      <div className="empty-state">
+        <h1>Dashboard locked</h1>
+        <p>
+          Enter the install admin token from <code>CEO_AGENT_ADMIN_TOKEN</code> in your <code>.env</code>.
+        </p>
+        <form onSubmit={submitToken}>
+          <input
+            type="password"
+            value={token}
+            onChange={e => setToken(e.target.value)}
+            autoComplete="current-password"
+            aria-label="Admin token"
+          />
+          <button type="submit">Unlock</button>
+        </form>
+        {authError && <p>{authError}</p>}
+      </div>
+    );
   }
 
   if (!config.configured) {

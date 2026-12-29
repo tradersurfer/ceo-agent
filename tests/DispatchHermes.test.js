@@ -14,7 +14,7 @@ const { routeToAgent } = require('../app/api/dispatch/handler');
 test('dispatch invokes real HermesBridge.runTask validation — an unauthorized project is blocked', async () => {
   const result = await routeToAgent('hermes', {
     agent: 'hermes',
-    type: 'cron_create',
+    type: 'system_monitoring',
     project: 'unauthorized-project',
     goal: 'schedule a job',
     task: 'create a cron job',
@@ -31,7 +31,7 @@ test('dispatch invokes real HermesBridge.runTask validation — an unauthorized 
 test('dispatch runs Hermes validation and honestly queues a valid task without claiming runtime execution', async () => {
   const result = await routeToAgent('hermes', {
     agent: 'hermes',
-    type: 'cron_create',
+    type: 'system_monitoring',
     project: 'test-project',
     goal: 'schedule a job',
     task: 'create a cron job',

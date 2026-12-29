@@ -52,7 +52,13 @@ function registerBridgeExecutors(workflowRuntime, options = {}) {
   };
 
   for (const bridge of Object.values(bridges)) {
-    for (const taskType of bridge.allowedTaskTypes) {
+    // Hermes keeps executors registered for its full catalog so workflow
+    // registry drift stays honest; HermesBridge still rejects types that
+    // are not on the runtime allowlist.
+    const taskTypes = bridge.agentId === 'hermes' && Array.isArray(HermesBridge.ALL_TASK_TYPES)
+      ? HermesBridge.ALL_TASK_TYPES
+      : bridge.allowedTaskTypes;
+    for (const taskType of taskTypes) {
       workflowRuntime.registerExecutor(taskType, buildExecutor(bridge, taskType, defaultProject, defaultApprovedBy));
     }
   }
@@ -79,7 +85,10 @@ function buildExecutor(bridge, taskType, defaultProject, defaultApprovedBy) {
       project,
       goal: merged.goal || `Execute ${taskType} for project ${project}`,
       task: merged.task || `${taskType} triggered by workflow step ${step.id}`,
-      approved_by: merged.approved_by || defaultApprovedBy,
+      // Approver is the workflow runtime's configured identity, never a
+      // caller-supplied field on input/context/step.params (#130).
+      approved_by: defaultApprovedBy,
+      approval_token: merged.approval_token || null,
       payload: merged.payload || merged,
     };
 
